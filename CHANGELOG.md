@@ -20,6 +20,12 @@ All notable changes to this project are documented here. The format follows
   is retried with backoff for up to three seconds instead of printing
   "another apply is running; skipped". The theme write keeps a global lock,
   since `config.toml` is shared; sidebar tags take a per-session lock.
+  Waiters take the lock in no fixed order, so once the lock is held the
+  theme follows the workspace focused at that moment rather than the
+  (possibly older) event's own workspace.
+- A window tint that fails partway still saves the window state, so windows
+  already tinted keep their original colour on record and `clear` restores
+  them.
 - Sidebar tags come back after a server restart. herdr restores the same ids
   without their reported tokens, so the cache is now dropped when the
   session's server instance changes.

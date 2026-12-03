@@ -810,7 +810,7 @@ fn acquire_lock_at(path: &Path, wait: Duration) -> Res<Option<Lock>> {
                     .and_then(|m| m.modified())
                     .map(|t| SystemTime::now().duration_since(t).unwrap_or_default() > LOCK_STALE)
                     .unwrap_or(false);
-                // ponytail: two waiters that both see a stale lock can race
+                // Known race: two waiters that both see a stale lock can race
                 // here (the second removes the first's fresh lock). It needs
                 // a holder dead for LOCK_STALE and two takeovers within the
                 // same instant; an flock-based lock would close it.
@@ -991,12 +991,25 @@ fn all_panes(ctx: &Ctx) -> Res<Vec<Pane>> {
 }
 
 fn find_workspace(ctx: &Ctx, key: &str) -> Res<Workspace> {
-    let all = all_workspaces(ctx)?;
+    find_in(&all_workspaces(ctx)?, key)
+}
+
+fn find_in(all: &[Workspace], key: &str) -> Res<Workspace> {
     all.iter()
         .find(|w| w.id == key)
         .or_else(|| all.iter().find(|w| w.label == key))
         .cloned()
         .ok_or_else(|| format!("no workspace with id or label {key:?}"))
+}
+
+/// The workspace whose palette the theme gets, read once `apply.lock` is held.
+/// Waiters take the lock in no fixed order, so an older focus event can run
+/// after a newer one; the session's focused workspace wins over the event's.
+fn workspace_to_apply(all: &[Workspace], key: &str) -> Res<Workspace> {
+    match all.iter().find(|w| w.focused) {
+        Some(w) => Ok(w.clone()),
+        None => find_in(all, key),
+    }
 }
 
 // --- palette selection ----------------------------------------------------------
@@ -1754,7 +1767,9 @@ fn apply_shared(
 
 /// Records what `commit` just wrote and saves it before tinting the window.
 /// The fingerprint must reach disk before anything else can fail: a stale
-/// one would make the next apply see the plugin's own rows as foreign.
+/// one would make the next apply see the plugin's own rows as foreign. The
+/// window state is saved even when the tint fails partway, so windows it
+/// already tinted keep their recorded original colour for `clear`.
 fn finish_apply(
     st: &mut State,
     managed: Vec<String>,
@@ -1768,11 +1783,12 @@ fn finish_apply(
         st.managed_sidebar = managed_sidebar;
         save(st)?;
     }
-    for line in tint(&mut st.window)? {
-        outln!("[{TAG}] {line}");
-    }
+    let tinted = tint(&mut st.window);
     if !dry_run {
         save(st)?;
+    }
+    for line in tinted? {
+        outln!("[{TAG}] {line}");
     }
     Ok(())
 }
@@ -1788,18 +1804,24 @@ fn cmd_apply(dry_run: bool) -> Res<()> {
     let session = current_session(&ctx);
 
     let id = resolve_workspace_id(&ctx)?;
-    let ws = find_workspace(&ctx, &id)?;
-    let (palette_name, via) = choose_palette(&cfg, &ws);
-    let how = match via {
-        Via::Rule => "explicit rule",
-        Via::Auto => "auto",
-        _ => "no rule, auto off",
+    let ws = match acquire_lock(&ctx.state_dir, "apply.lock")? {
+        Some(_lock) => {
+            let ws = workspace_to_apply(&all_workspaces(&ctx)?, &id)?;
+            let (palette_name, via) = choose_palette(&cfg, &ws);
+            let how = match via {
+                Via::Rule => "explicit rule",
+                Via::Auto => "auto",
+                _ => "no rule, auto off",
+            };
+            apply_shared(&ctx, &cfg, &ws, palette_name, how, dry_run)?;
+            ws
+        }
+        None => {
+            outln!("[{TAG}] {LOCK_BUSY}; theme skipped");
+            find_workspace(&ctx, &id)?
+        }
     };
-
-    match acquire_lock(&ctx.state_dir, "apply.lock")? {
-        Some(_lock) => apply_shared(&ctx, &cfg, &ws, palette_name, how, dry_run)?,
-        None => outln!("[{TAG}] {LOCK_BUSY}; theme skipped"),
-    }
+    let (palette_name, _) = choose_palette(&cfg, &ws);
 
     let Some(_lock) = acquire_lock(&ctx.state_dir, &session_lock_name(&session.key))? else {
         outln!("[{TAG}] {LOCK_BUSY}; sidebar tags skipped");
@@ -2996,6 +3018,49 @@ plain = [["agent"]]
         .unwrap();
         assert!(!looks_generated(&doc["rows"], "agents"));
         assert!(!looks_generated(&doc["plain"], "agents"));
+    }
+
+    #[test]
+    fn a_late_focus_event_applies_the_workspace_focused_now() {
+        let ws = |id: &str, focused| Workspace {
+            id: id.into(),
+            label: id.to_uppercase(),
+            cwd: format!("/{id}"),
+            focused,
+        };
+        // The event for w2 waited on the lock while focus moved on to w3.
+        let all = vec![ws("w1", false), ws("w2", false), ws("w3", true)];
+        assert_eq!(workspace_to_apply(&all, "w2").unwrap().id, "w3");
+        // With nothing focused, the event's own workspace is applied.
+        let none = vec![ws("w1", false), ws("w2", false)];
+        assert_eq!(workspace_to_apply(&none, "w2").unwrap().id, "w2");
+        assert_eq!(workspace_to_apply(&none, "W1").unwrap().id, "w1");
+        assert!(workspace_to_apply(&none, "w9").is_err());
+    }
+
+    #[test]
+    fn window_state_is_saved_when_the_tint_fails_partway() {
+        let mut st = State::default();
+        let mut saved = None;
+        let err = finish_apply(
+            &mut st,
+            Vec::new(),
+            BTreeMap::new(),
+            false,
+            |s| {
+                saved = Some(s.window.original.clone());
+                Ok(())
+            },
+            |w| {
+                // The first window is tinted and recorded; the second fails.
+                w.original.insert("/dev/ttys001".into(), "0,0,0".into());
+                w.current.insert("/dev/ttys001".into(), "#1e1e2e".into());
+                Err("osascript: window closed".into())
+            },
+        );
+        assert!(err.is_err());
+        let saved = saved.expect("state saved");
+        assert_eq!(saved.get("/dev/ttys001").map(String::as_str), Some("0,0,0"));
     }
 
     #[test]
