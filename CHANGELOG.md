@@ -17,8 +17,8 @@ All notable changes to this project are documented here. The format follows
   window tint. The old shared caches are ignored and dropped on the next
   save (one redundant tag write per pane and Space, once).
 - Startup in several sessions at once no longer skips the theme. A held lock
-  is retried with backoff for up to three seconds instead of printing
-  "another apply is running; skipped". The theme write keeps a global lock,
+  is retried with backoff for up to three seconds before it is skipped,
+  instead of skipping at once. The theme write keeps a global lock,
   since `config.toml` is shared; sidebar tags take a per-session lock.
   Waiters take the lock in no fixed order, so once the lock is held the
   theme follows the workspace focused at that moment rather than the
