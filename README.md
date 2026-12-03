@@ -233,7 +233,8 @@ The plugin writes to your herdr `config.toml`. The contract:
   failure the previous bytes are restored and a toast tells you.
 - **Atomic writes** and a **lock** so two fast focus events, or two
   sessions starting together, cannot race. A busy lock is retried for up to
-  three seconds rather than skipped.
+  three seconds before that step is skipped, and the theme then follows
+  whichever workspace is focused at that moment.
 - **`clear` gets you back.** Removes the managed keys, the managed rows and
   every sidebar token; a config the plugin created from scratch comes back
   byte-identical.

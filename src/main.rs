@@ -1804,7 +1804,7 @@ fn cmd_apply(dry_run: bool) -> Res<()> {
     let session = current_session(&ctx);
 
     let id = resolve_workspace_id(&ctx)?;
-    let ws = match acquire_lock(&ctx.state_dir, "apply.lock")? {
+    let (ws, palette_name) = match acquire_lock(&ctx.state_dir, "apply.lock")? {
         Some(_lock) => {
             let ws = workspace_to_apply(&all_workspaces(&ctx)?, &id)?;
             let (palette_name, via) = choose_palette(&cfg, &ws);
@@ -1814,14 +1814,15 @@ fn cmd_apply(dry_run: bool) -> Res<()> {
                 _ => "no rule, auto off",
             };
             apply_shared(&ctx, &cfg, &ws, palette_name, how, dry_run)?;
-            ws
+            (ws, palette_name)
         }
         None => {
             outln!("[{TAG}] {LOCK_BUSY}; theme skipped");
-            find_workspace(&ctx, &id)?
+            let ws = find_workspace(&ctx, &id)?;
+            let (palette_name, _) = choose_palette(&cfg, &ws);
+            (ws, palette_name)
         }
     };
-    let (palette_name, _) = choose_palette(&cfg, &ws);
 
     let Some(_lock) = acquire_lock(&ctx.state_dir, &session_lock_name(&session.key))? else {
         outln!("[{TAG}] {LOCK_BUSY}; sidebar tags skipped");
